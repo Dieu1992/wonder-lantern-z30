@@ -78,6 +78,7 @@
 | `af-priority` | 实验性：提升连续对焦任务 CONTAF / AF_AREA 优先级（仅整机刷写） | — |
 | `subject-shield` | 实验性：主体防遮挡，自动区域 AF 识别到人物或动物时，遮挡物盖住一部分也不跳过去；默认关闭 | [文档](subject-shield.md)，未上机 |
 | `track-recover` | 实验性：跟踪找回，触摸跟踪和 AF-C 增强时，主体被挡住后框留在原处；默认关闭 | [文档](track-recover.md)，菜单项未上机 |
+| `af-area-cycle` | 实验性：原厂自定义设定 f2 的 Fn1/Fn2 列表末尾增加 AF cycle，照片取景时每按一次换到下一个 AF 区域模式（只走 a7 中勾选的，单点始终保留）；不能与 `subject-shield` 同选 | [文档](af-area-cycle.md)，未上机 |
 
 > 注：早期独立的 `imu-embedding` 预设已整合为 `gyro-evr` 菜单内的 Gyroflow 元数据开关，现作为 `gyro-evr` 的兼容别名保留。详情见[Gyroflow 元数据文档](imu-embedding.md)。
 

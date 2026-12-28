@@ -19,7 +19,7 @@ def settings_code(f, path, *, state_get='get', close='settings_close',
                   magic=CONFIG_MAGIC, enabled_offset=ENABLED, selected_offset=SELECTED,
                   fd_offset=SETTINGS_FD, enabled_max=1, selected_max=4,
                   load_sound=True, restore_enabled=False, flag_offset=None,
-                  extra_offset=None, extra_max=0):
+                  extra_offset=None, extra_max=0, extra2_offset=None, extra2_max=0):
     """Emit a checked SD record; optional layout supports independent video state.
 
     flag_offset: a 0/1 state word kept in bit 8 of the record's enabled word.
@@ -29,7 +29,8 @@ def settings_code(f, path, *, state_get='get', close='settings_close',
     extra_offset: a state word (0..extra_max) kept in the third payload word of the
     unified WL.CFG record, which older builds write as 0 and never read. A missing or
     out-of-range value restores as 0, before the sound loads; the legacy 16-byte
-    record has no room for it and leaves the word as it is.
+    record has no room for it and leaves the word as it is. extra2_offset: the same for
+    the fourth payload word, which the shutter sound (load_sound) uses for its half-press.
     """
     CONFIG_MAGIC, ENABLED, SELECTED, SETTINGS_FD = magic, enabled_offset, selected_offset, fd_offset
     c = constant
@@ -66,6 +67,12 @@ def settings_code(f, path, *, state_get='get', close='settings_close',
     # Native wrapper 10338414 converts raw zero-success to SUCCESS.
     # Raw write 102c8a6a is operation 9, with the same count-out convention.
     save_last, restore_last = 'movs r1,#0;', ''
+    if extra2_offset is not None:
+        if load_sound or extra_offset is None:
+            raise ValueError('The fourth payload word needs the third one and no sound')
+        save_last = f'ldr r1,[r4,#{extra2_offset}];'
+        restore_last = (f'ldr r1,[sp,#60];cmp r1,#{extra2_max};bls extra2_ok;movs r1,#0;'
+                        f'extra2_ok:str r1,[r4,#{extra2_offset}];')
     if load_sound and 'half_restore' in f:
         # Older builds always wrote zero here. Restore before the independent
         # full-press path, which can exit early when OFF or missing its WAV.

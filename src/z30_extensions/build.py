@@ -11,14 +11,14 @@ from .platform.z30_120 import BASE, STOCK_SHA256, STOCK_SIZE, sha256
 PRESETS = ('full', 'liveview-dual', 'custom-disp', 'red-night', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'soft-focus', 'skin-soften', 'portrait-ui',
            'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode')
+           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'af-area-cycle', 'face-v2', 'bird-v1', 'tone-mode')
 LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
 FEATURE_ORDER = ('liveview-dual', 'custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
                  'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-                 'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode')
+                 'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'af-area-cycle', 'face-v2', 'bird-v1', 'tone-mode')
 # Opt-in builds, not part of full.
-EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover', 'face-v2', 'bird-v1')
+EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover', 'af-area-cycle', 'face-v2', 'bird-v1')
 # Only in card files with the menu tab and the ready banner; full leaves them out of other builds.
 CARD_FEATURES = ('pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p')
 # Replaced in full by custom-disp (still available as standalone opt-in presets).
@@ -31,7 +31,7 @@ MODULAR_FEATURES = ('liveview-dual', 'm900', 'shutter-sound')
 # Features with a page in the extension menu. Any of them (or the shutter sound)
 # brings the menu framework; none of them brings the shutter sound any more.
 MENU_FEATURES = ('starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'custom-disp', 'red-night', 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'soft-focus', 'skin-soften', 'date-stamp', 'portrait-ui', 'nef-menu',
-                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode')
+                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority', 'subject-shield', 'track-recover', 'af-jump-confirm', 'af-area-cycle', 'face-v2', 'bird-v1', 'tone-mode')
 
 
 def resolve_presets(preset='full'):
@@ -62,6 +62,8 @@ def resolve_presets(preset='full'):
         raise ValueError('custom-disp replaces liveview-dual: choose one')
     if 'custom-disp' in features and 'level-type-a' in features:
         raise ValueError('custom-disp includes per-page Type A level: do not also select level-type-a')
+    if 'af-area-cycle' in features and 'subject-shield' in features:
+        raise ValueError('af-area-cycle uses a text slot of subject-shield: choose one')
     return list(dict.fromkeys(selected)), [f for f in FEATURE_ORDER if f in features]
 
 
@@ -241,7 +243,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         from .features.menu.framework import add
         add(plan, sound='shutter-sound' in features, menu_tab=menu_tab, modules=module_host,
             mods=bool(card and core_api), bitrate='bitrate-slowmo-uncap' in features,
-            zebra='photo-zebra' in features, fnkey=any(k in features for k in ('photo-zebra', 'photo-lut', 'starlight')), imenu='imenu-page2' in features, stamp='date-stamp' in features, portrait='portrait-ui' in features,
+            zebra='photo-zebra' in features, fnkey=any(k in features for k in ('photo-zebra', 'photo-lut', 'starlight', 'af-area-cycle')), area='af-area-cycle' in features, imenu='imenu-page2' in features, stamp='date-stamp' in features, portrait='portrait-ui' in features,
             grain='film-grain' in features, plut='photo-lut' in features,
             soft='soft-focus' in features, skin='skin-soften' in features,
             nef='nef-menu' in features,
@@ -331,8 +333,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         if shot_timing:
             from .features.photo import shot_timing as timing
             timing.add(plan)
-    if any(k in features for k in ('photo-zebra', 'photo-lut', 'starlight')):
-        # Adds "Highlight display" (photo-zebra) and/or "Photo LUT" (Fn+dial) to stock f2 Fn1 / Fn2 lists.
+    if any(k in features for k in ('photo-zebra', 'photo-lut', 'starlight', 'af-area-cycle')):
+        # Adds "Highlight display" (photo-zebra), "Photo LUT" (Fn+dial) and/or "AF cycle" to stock f2 Fn1 / Fn2 lists.
         from .features.photo.fn_zebra import add as add_fn_zebra
         add_fn_zebra(plan)
     if 'film-grain' in features:

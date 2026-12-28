@@ -37,9 +37,13 @@ PAGE = ListPage('fnkey', PAGE_INDEX, TITLE, map(Option, ('OFF', 'Fn1', 'Fn2')), 
                 state_bytes=448, save=Save(MAGIC, 'WL-FNKEY.CFG', enabled_max=2, options=dict(restore_enabled=True)))
 
 
-def prepare(plan, f, resources, allocation_size, star=False):
-    return PAGE.prepare(plan, f, resources, allocation_size,
-                        save_options=dict(extra_offset=12, extra_max=2) if star else None)
+def prepare(plan, f, resources, allocation_size, star=False, area=False):
+    options = dict(extra_offset=12, extra_max=2) if star or area else {}
+    if area:
+        from . import af_area_cycle
+        plan.area_cycle = True         # add() below
+        options.update(extra2_offset=af_area_cycle.STATE_OFFSET, extra2_max=2)
+    return PAGE.prepare(plan, f, resources, allocation_size, save_options=options or None)
 
 
 def finish(plan, f, extension, identifiers):
@@ -211,7 +215,8 @@ def add(plan):
     plut_feat = plan.features.get('photo_lut')
     has_plut = bool(plut_ctrl and plut_feat)
     star = plan.features.get('starlight')
-    if not zebra and not has_plut and not star:
+    area = getattr(plan, 'area_cycle', False)
+    if not zebra and not has_plut and not star and not area:
         return
     control = plan.features['fn_zebra_control']['functions']
     ext = lambda table, name: n(int(table[name], 16))
@@ -241,6 +246,22 @@ def add(plan):
                                state_off=12, choose_prefix='fn_choose_star', shadow_fn='fn_star_shadow'))
         sizes.update(fn_star_shadow=160, fn_choose_star1=96, fn_choose_star2=96,
                      fn_key_shadow=160, fn_tail1=224, fn_tail2=224, fn_name_set=192)
+    if area:
+        from importlib.resources import files
+        from ..menu import images
+        from . import af_area_cycle as ac
+        if any(im.words(NAMES + i * 12, 1)[0] == ac.PSEUDO for i in range(NAME_ROWS)):
+            raise ValueError('AF-area cycle Fn code already used')
+        area_label = plan.alloc(ac.LABEL)
+        area_png = files('z30_extensions.platform').joinpath(ac.ICON_FILE).read_bytes()
+        area_icon = images.register(plan, [(area_png, images.MASK)])
+        area_table = ac.table(plan)
+        extra_defs.append(dict(key='area', pseudo=ac.PSEUDO, text=ac.TEXT, row_text=ac.TEXT_SLOT,
+                               row_flags=ROW_ENTRY_DYNAMIC, icon=area_icon,
+                               state_off=ac.STATE_OFFSET, choose_prefix='fn_choose_area', shadow_fn='fn_area_shadow'))
+        sizes.update(fn_area_shadow=160, fn_choose_area1=96, fn_choose_area2=96, fn_area_next=ac.NEXT_BYTES)
+        for name in ('fn_key_shadow', 'fn_tail1', 'fn_tail2', 'fn_name_set', 'fn_clear', 'fn_take'):
+            sizes[name] += 64
     n_extra = len(extra_defs)
     total_rows = STOCK_ROWS + n_extra
     all_ids = free_ids(plan, len(BUTTONS) * n_extra)
@@ -287,6 +308,15 @@ def add(plan):
             ldr r0,[r0,#12];cmp r0,r4;bne no;movs r0,#1;pop {{r4,pc}};
             no:movs r0,#0;pop {{r4,pc}};'''
         key_checks = f"mov r0,r4;{fn('fn_star_shadow')}cmp r0,#0;beq other;movs r0,#{STAR_PSEUDO};pop {{r4,pc}};other:" + key_checks
+    if area:
+        codes['fn_area_shadow'] = f'''push {{r4,lr}};mov r4,r0;
+            cmp r4,#1;bne fn2;{c('r0',BUTTONS[0]['key'])}b read;fn2:{c('r0',BUTTONS[1]['key'])}
+            read:{n(GET)}uxtb r0,r0;cmp r0,#0;bne no;
+            {ext(menu,'ensure')}{ext(control,'fnkey_get')}cmp r0,#0;beq no;
+            ldr r0,[r0,#{ac.STATE_OFFSET}];cmp r0,r4;bne no;movs r0,#1;pop {{r4,pc}};
+            no:movs r0,#0;pop {{r4,pc}};'''
+        codes['fn_area_next'] = ac.next_asm(plan, area_table)
+        key_checks = f"mov r0,r4;{fn('fn_area_shadow')}cmp r0,#0;beq not_area;movs r0,#{ac.PSEUDO};pop {{r4,pc}};not_area:" + key_checks
     codes['fn_key_shadow'] = f'''push {{r4,lr}};
         {c('r1',BUTTONS[0]['key'])}cmp r0,r1;bne k2;movs r4,#1;b go;
         k2:{c('r1',BUTTONS[1]['key'])}cmp r0,r1;bne no;movs r4,#2;
@@ -324,6 +354,15 @@ def add(plan):
             taken:movs r0,#1;pop {{r4,pc}};
             other:{fallback}no:movs r0,#0;pop {{r4,pc}};'''
         clear_star = 'ldr r1,[r0,#12];cmp r1,r4;bne chk0;movs r1,#0;str r1,[r0,#12];movs r5,#1;chk0:'
+    if area:
+        # In front of the others: photo mode and this button -> the next AF-area mode.
+        codes['fn_take'] = f'''push {{r4,lr}};mov r4,r0;
+            {c('r0',MODE)}ldrb r0,[r0,#0x44];cmp r0,#0;bne not_area;
+            mov r0,r4;{fn('fn_area_shadow')}cmp r0,#0;beq not_area;
+            {fn('fn_area_next')}movs r0,#1;pop {{r4,pc}};
+            not_area:mov r0,r4;pop.w {{r4,lr}};''' + codes['fn_take']
+        clear_star += (f'ldr r1,[r0,#{ac.STATE_OFFSET}];cmp r1,r4;bne chk_area;movs r1,#0;'
+                       f'str r1,[r0,#{ac.STATE_OFFSET}];movs r5,#1;chk_area:')
     # fn_clear(button): a stock function was chosen for it; drop any shadow record pointing to it.
     codes['fn_clear'] = f'''push {{r4-r5,lr}};mov r4,r0;movs r5,#0;
         {ext(menu,'ensure')}{ext(control,'fnkey_get')}cmp r0,#0;beq done;
@@ -353,6 +392,10 @@ def add(plan):
     star_name = (f'''movw r12,#{STAR_TEXT};cmp sl,r12;bne ns_other;
         push {{r0,r1}};{c('r0',star_label)}movs r1,#{FN_SLOT};movs r2,#0;{n(TEXT_SLOT_ASCII)}pop {{r0,r1}};
         movs r1,#{FN_SLOT};movs r2,#2;b ns_go;ns_other:''' if star else '')
+    if area:
+        star_name += f'''movw r12,#{ac.TEXT};cmp sl,r12;bne ns_not_area;
+            push {{r0,r1}};{c('r0',area_label)}movs r1,#{ac.TEXT_SLOT};movs r2,#0;{n(TEXT_SLOT_ASCII)}pop {{r0,r1}};
+            movs r1,#{ac.TEXT_SLOT};movs r2,#2;b ns_go;ns_not_area:'''
     plut_name = (f'''movw r12,#{PLUT_TEXT};cmp sl,r12;bne ns_stock;
         push {{r0}};{c('r0',plut_ascii_label)}{c('r1',PLUT_TITLE_SLOT)}movs r2,#0;{n(TEXT_SLOT_ASCII)}pop {{r0}};
         {c('r1',PLUT_TITLE_SLOT)}movs r2,#2;b ns_go;''' if has_plut else '')
@@ -360,7 +403,7 @@ def add(plan):
         f'''ldr r1,[r4,#0xc];movw r0,#0x840;{n(FIND_CONTROL)}{star_name}{plut_name}
         ns_stock:mov r1,sl;movs r2,#1;
         ns_go:{n(WIDGET_SET)}ldr.w pc,={OVERVIEW_NAME_SET_RESUME | 1};'''
-        if has_plut or star else f'''ldr r1,[r4,#0xc];movw r0,#0x840;{n(FIND_CONTROL)}mov r1,sl;{n(0x104546C6)}ldr.w pc,={OVERVIEW_NAME_SET_RESUME | 1};'''
+        if has_plut or star or area else f'''ldr r1,[r4,#0xc];movw r0,#0x840;{n(FIND_CONTROL)}mov r1,sl;{n(0x104546C6)}ldr.w pc,={OVERVIEW_NAME_SET_RESUME | 1};'''
     )
     for bi, b in enumerate(BUTTONS):
         k = b['button']
@@ -386,6 +429,12 @@ def add(plan):
                 movs r1,#{k};str r1,[r0,#12];dmb ish;{ext(control,'fnkey_save')}
                 done:mov r0,r4;pop {{r4,pc}};'''
             plut_lbl_init += f"{c('r0',star_label)}movs r1,#{FN_SLOT};movs r2,#0;{n(TEXT_SLOT_ASCII)}"
+        if area:
+            codes[f'fn_choose_area{k}'] = f'''push {{r4,lr}};{n(b['none'])}mov r4,r0;
+                {ext(menu,'ensure')}{ext(control,'fnkey_get')}cmp r0,#0;beq done;
+                movs r1,#{k};str r1,[r0,#{ac.STATE_OFFSET}];dmb ish;{ext(control,'fnkey_save')}
+                done:mov r0,r4;pop {{r4,pc}};'''
+            plut_lbl_init += f"{c('r0',area_label)}movs r1,#{ac.TEXT_SLOT};movs r2,#0;{n(TEXT_SLOT_ASCII)}"
         tail_checks = ''
         for ei, edef in enumerate(extra_defs):
             ident = ids_by_btn[bi][ei]
@@ -606,13 +655,13 @@ def add(plan):
         plan.edit(site, bytes([NAME_ROWS + n_extra, stock[1]]), 'Fn overview: name count', stock)
     for name, (site, stock) in (('fn_icon', OVERVIEW_ICON), ('fn_name', OVERVIEW_NAME), ('fn_post', POST)):
         plan.edit(site, jump(site, f[name], len(stock)), f'Fn custom controls: {name}', stock)
-    if has_plut or star:
+    if has_plut or star or area:
         plan.edit(OVERVIEW_NAME_SET[0], jump(OVERVIEW_NAME_SET[0], f['fn_name_set'], len(OVERVIEW_NAME_SET[1])),
                   'Fn overview: dynamic Photo LUT name', OVERVIEW_NAME_SET[1])
     for b in BUTTONS:
         k = b['button']
         plan.edit(b['tail'], jump(b['tail'], f[f'fn_tail{k}'], len(b['tail_stock'])), f'Fn{k} list: mark the shadow row', b['tail_stock'])
-        if zebra or star:
+        if zebra or star or area:
             plan.edit(b['press'], jump(b['press'], f[f'fn_press{k}'], PRESS_BYTES), f'Fn{k} press: highlight display',
                       b['press_stock'])
     if has_plut:
@@ -638,3 +687,5 @@ def add(plan):
         condition='photo mode, stock function None (0), WL-FNKEY.CFG names this button',
         action=('toggle starlight / ' if star else '') + 'toggle photo zebra (press) / cycle Photo LUT with live preview HUD (Fn hold + dial)',
         stock_setting_written=False, camera_verified=False)
+    if area:
+        ac.report(plan, [r for r in report_rows if r['key'] == 'area'], f['fn_area_next'], area_table)

@@ -78,6 +78,7 @@ The presets below are not included in `full` and can be selected individually or
 | `af-priority` | Experimental: raises CONTAF / AF_AREA task priorities for AF-C (full-flash builds only) | — |
 | `subject-shield` | Experimental: with a person or animal detected in auto-area AF, focus stays on the subject when something covers part of it; OFF by default | [Doc (Chinese)](subject-shield.md), not tested on a camera |
 | `track-recover` | Experimental: in touch tracking and Enhanced AF-C, the box stays put while the subject is covered; OFF by default | [Doc (Chinese)](track-recover.md), the menu item is not tested on a camera |
+| `af-area-cycle` | Experimental: adds AF cycle to the Fn1/Fn2 lists of stock custom setting f2; in photo live view each press goes to the next AF-area mode ticked in a7 (Single-point always stays in); not together with `subject-shield` | [Doc (Chinese)](af-area-cycle.md), not tested on a camera |
 
 > Note: the former standalone `imu-embedding` preset has been integrated into `gyro-evr` as a menu toggle and is kept as a legacy alias for `gyro-evr`. See [Gyroflow metadata](imu-embedding.md).
 
