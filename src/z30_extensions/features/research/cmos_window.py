@@ -304,7 +304,9 @@ SIZES.update({f'fs_wrap{i}': 64 for i in range(FRAME_ROWS)})
 HQ_LABELS = ('1080p HQ; 30p', '1080p HQ; 25p', '1080p HQ; 24p')
 HQ_SLOT = BLOCKS['hq1080'][0]
 HQ_MAGIC = 0x31514857   # WHQ1
-HQ_SIZES = {**{f'hq_row{i}': 64 for i in range(len(HQ_LABELS))}, 'hq_set': 256, 'hq_on': 128, 'hq_restore': 128,
+HQ_SIZES = {**{f'hq_row{i}': 64 for i in range(len(HQ_LABELS))}, 'hq_set': 96, 'hq_on': 64, 'hq_restore': 64,
+            'hq_show': 192, 'hq_save': 96, 'hq_index': 96, 'hq_step': 512, 'hq_sync': 64,
+            'hq_key': 192, 'hq_left': 16, 'hq_right': 16,
             # These also end an HQ choice.
             **{name: 96 for name in SIZES if name.startswith(('og_row', 'fs_wrap'))}}
 SIZES.update(og_focus=128, init_framesize=96, select_framesize=128, image_remap=224)
@@ -609,30 +611,97 @@ def _movie_aspect(plan, f, page, native):
 
 
 def _hq_codes(plan, f, page):
-    """The 1080p HQ choice. hq_set(on) stores and saves it; hq_on() for the i menu: is an HQ row the current size?"""
+    """The 1080p HQ choice. hq_set(on) stores and saves it; hq_on() for the i menu: is an HQ row the current size?
+    hq_step and hq_sync work it on the stock i-menu dial strip (_install_imenu)."""
     hq, codes = page['hq'], page['codes']
     call = lambda name: n(f[name])
-    cells = f'''{c('r1',hq['ids'])}{c('r3',CELL_IMAGES + 8)}ldrh r2,[r1];cbz r2,drawn;str r2,[r3];
-        ldrh r2,[r1,#2];str r2,[r3,#20];ldrh r2,[r1,#4];str r2,[r3,#40];drawn:'''
-    # Menu task. window_set puts the readout and the i-menu images back to stock 4K first.
-    codes['hq_set'] = f'''push {{r4-r6,lr}};sub sp,#16;mov r4,r0;{call('bitrate_get')}cmp r0,#0;beq done;
-        movs r1,#0;{call('window_set')}{c('r5',hq['flag'])}ldr r6,[r5];str r4,[r5];dmb ish;
-        cbz r4,drawn;{cells}
-        cmp r4,r6;beq done;movs r1,#0;strd r4,r1,[sp];strd r1,r1,[sp,#8];
+    get, dirty = n(0x10465984), hq['flag'] + 4
+    # hq_show(on): the switch, and what the i menu shows for the three 4K rates: the cell's images, the strip's
+    # images and the strip's titles (HQ: those of stock 1080p at the same rate). The size itself stays stock 4K.
+    titles = plan.image.words(STRIP_TITLES, FRAME_ROWS)
+    shown = plan.alloc(struct.pack('<4H', *CELL_4K, 0) + struct.pack('<6I', *titles[:3], *titles[HQ_TITLE_ROW:HQ_TITLE_ROW + 3]))
+    codes['hq_show'] = f'''push {{r4,lr}};{c('r3',hq['flag'])}str r0,[r3];dmb ish;
+        {c('r1',shown)}add.w r4,r1,#8;cbz r0,images;adds r4,#12;{c('r1',hq['ids'])}ldrh r2,[r1];cbz r2,titles;
+    images:{c('r3',CELL_IMAGES + 8)}{c('r12',STRIP_IDS)}
+        ldrh r2,[r1];str r2,[r3];strh.w r2,[r12];ldrh r2,[r1,#2];str r2,[r3,#20];strh.w r2,[r12,#2];
+        ldrh r2,[r1,#4];str r2,[r3,#40];strh.w r2,[r12,#4];
+    titles:{c('r3',STRIP_TITLES)}ldm r4,{{r0,r1,r2}};stm r3!,{{r0,r1,r2}};dmb ish;pop {{r4,pc}};'''
+    codes['hq_save'] = f'''push {{r4,lr}};sub sp,#16;{c('r4',hq['flag'])}ldr r0,[r4,#4];cbz r0,done;
+        movs r1,#0;str r1,[r4,#4];ldr r0,[r4];strd r0,r1,[sp];strd r1,r1,[sp,#8];
         {c('r0',HQ_MAGIC)}mov r1,sp;{call('cfg_write')}
-    done:add sp,#16;pop {{r4-r6,pc}};'''
+    done:add sp,#16;pop {{r4,pc}};'''
+    # Menu task. window_set puts the readout and the i-menu images back to stock 4K first.
+    codes['hq_set'] = f'''push {{r4-r6,lr}};mov r4,r0;{call('bitrate_get')}cmp r0,#0;beq done;
+        movs r1,#0;{call('window_set')}{c('r5',hq['flag'])}ldr r6,[r5];mov r0,r4;{call('hq_show')}
+        cmp r4,r6;beq done;movs r0,#1;str r0,[r5,#4];{call('hq_save')}
+    done:pop {{r4-r6,pc}};'''
     codes['hq_restore'] = f'''push {{r4,lr}};sub sp,#16;{c('r0',HQ_MAGIC)}mov r1,sp;{call('cfg_read')}cmp r0,#1;bne done;
-        ldr r0,[sp];cmp r0,#1;bne done;{c('r4',hq['flag'])}str r0,[r4];
-        {cells}
+        ldr r0,[sp];cmp r0,#1;bne done;{call('hq_show')}
     done:movs r0,#0;add sp,#16;pop {{r4,pc}};'''
-    # The size may have changed outside this list (a menu reset, or without the card): then the choice is over.
-    get = n(0x10465984)
-    codes['hq_on'] = f'''push {{r4,r5,lr}};sub sp,#12;{c('r4',hq['flag'])}ldr r0,[r4];cmp r0,#0;beq done;
+    # hq_index(): the size's row in the stock list; 0-2 are 4K 30/25/24p, 0xff none.
+    codes['hq_index'] = f'''push {{r4,r5,lr}};sub sp,#4;
         movw r0,#0xc02;{get}mov r5,r0;movw r0,#0xc03;{get}mov r4,r0;movw r0,#0xc04;{get}mov r2,r0;
-        movs r3,#0xff;str r3,[sp,#4];mov r0,r5;mov r1,r4;add r3,sp,#4;{n(0x1042DFE0)}
-        ldr r1,[sp,#4];cbz r0,over;movs r0,#1;cmp r1,#{len(HQ_LABELS)};blo done;
-    over:movs r0,#0;{call('hq_set')}movs r0,#0;
-    done:add sp,#12;pop {{r4,r5,pc}};'''
+        movs r3,#0xff;str r3,[sp];mov r0,r5;mov r1,r4;mov r3,sp;{n(0x1042DFE0)}cmp r0,#0;ldr r0,[sp];it eq;moveq r0,#0xff;
+        add sp,#4;pop {{r4,r5,pc}};'''
+    # The size may have changed outside this list (a menu reset, or without the card): then the choice is over.
+    codes['hq_on'] = f'''push {{r4,lr}};{c('r4',hq['flag'])}ldr r0,[r4];cbz r0,done;
+        {call('hq_index')}cmp r0,#{len(HQ_LABELS)};blo on;movs r0,#0;{call('hq_set')}movs r0,#0;b done;
+    on:movs r0,#1;done:pop {{r4,pc}};'''
+    # The strip's step handler (r0 item, r1 event, r2, r3, [sp] -> steps to move), in place of the stock one.
+    # First dial (0x45 back, 0x46 on) and, in a strip opened with OK, the left and right keys (hq_key): the sizes run
+    # 4K 30/25/24p, 1080p HQ 30/25/24p, then the stock rest. The strip keeps its 13 items (a longer one froze the
+    # camera): HQ is the same three 4K items with their pictures and titles exchanged. 4K 24p -> HQ 30p and
+    # HQ 30p -> 4K 24p are therefore two stock steps the other way, moved here, and the switch.
+    # Second dial: the stock strip has nothing on it at 4K; there it switches between 4K and 1080p HQ in place.
+    # The camera's size stays stock, and only the start of a recording looks at the switch.
+    # With the strip already open the stock code (0x103E0344) does not renew the title after a second-dial 0, so
+    # this does. Another caller of the step handler (0x10376340, 0x10376698) has a strip of its own: stock there.
+    # Saved when the strip closes (hq_sync), as the photo strips are.
+    stock = plan.alloc(bytes(32))
+    plan.put(stock, assemble(f'''push.w {{r4-r11,lr}};movw r8,#0xc02;mov r4,r1;{c('r12',IMENU_STEP + 11)}bx r12;''', stock, 32))
+    rates = len(HQ_LABELS)
+    locked = f"movs r0,#0x48;movs r1,#0;{n(0x104BACBC)}cmp r0,#0;bne none;"
+    codes['hq_step'] = f'''push {{r4-r9,lr}};sub sp,#12;mov r4,r0;mov r5,r1;mov r6,r2;mov r7,r3;movs r0,#0;str r0,[sp,#4];
+        {call('bitrate_get')}cmp r0,#0;beq stock;{c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};beq none;
+        {c('r0',IMENU_MODE)}ldrb r0,[r0];cmp r0,#2;bne stock;{call('hq_index')}mov r8,r0;{c('r9',hq['flag'])}ldr r0,[r9];
+        cmp r5,#0x45;beq back;cmp r5,#0x46;beq on;cmp r5,#0x47;beq second;cmp r5,#0x48;bne stock;
+    second:cmp r8,#{rates};bhs stock;{locked}
+        ldr r0,[r9];cmp r0,#0;ite eq;moveq r0,#1;movne r0,#0;{call('hq_show')}
+        movs r0,#1;str r0,[r9,#4];{n(STRIP_REFRESH)}{n(STRIP_HIDDEN)}cmp r0,#2;beq none;
+        {c('r0',STRIP_TITLES)}ldr.w r0,[r0,r8,lsl #2];{n(STRIP_TITLE)}
+    none:movs r0,#0;b out;
+    on:cmp r8,#{rates - 1};bne stock;cmp r0,#0;bne stock;movs r5,#0x45;mov.w r8,#0;movs r0,#1;b turn;
+    back:cmp r8,#0;bne into;cmp r0,#0;beq stock;movs r5,#0x46;mov.w r8,#{rates - 1};movs r0,#0;
+    turn:str r0,[sp,#8];{locked}mov.w r9,#{rates - 1};
+    again:movs r0,#0;str r0,[sp,#4];add r0,sp,#4;str r0,[sp];mov r0,r4;mov r1,r5;mov r2,r6;mov r3,r7;{n(stock)}
+        cmp r0,#0;beq turned;
+    move:ldr r0,[sp,#4];cmp r0,#0;beq moved;subs r0,#1;str r0,[sp,#4];mov r0,r5;{n(STRIP_MOVE)}b move;
+    moved:subs.w r9,r9,#1;bne again;
+    turned:{call('hq_index')}cmp r0,r8;bne still;ldr r0,[sp,#8];{call('hq_show')}
+        {c('r9',hq['flag'])}movs r0,#1;str r0,[r9,#4];
+    still:ldr r1,[sp,#40];movs r0,#0;str r0,[r1];movs r0,#1;b out;
+    into:cmp r8,#{FRAME_ROWS};bhs stock;cmp r8,#{rates};blo stock;movs r0,#1;str r0,[sp,#4];
+    stock:ldr r0,[sp,#40];str r0,[sp];mov r0,r4;mov r1,r5;mov r2,r6;mov r3,r7;{n(stock)}mov r5,r0;
+        {call('hq_index')}{c('r9',hq['flag'])}ldr r1,[r9];cmp r0,#{rates};bhs beyond;
+        ldr r0,[sp,#4];cmp r0,#0;beq over;cmp r5,#0;beq over;movs r0,#1;b change;
+    beyond:cmp r1,#0;beq over;movs r0,#0;
+    change:{call('hq_show')}movs r0,#1;str r0,[r9,#4];
+    over:mov r0,r5;out:add sp,#12;pop {{r4-r9,pc}};'''
+    # Left (r0 0x45) and right (0x46) in a dial strip. In the size strip opened with OK they step it, as one click
+    # of the first dial does; anywhere else they close the strip and move the grid's cursor, as stock does.
+    codes['hq_key'] = f'''push {{r4,r5,r6,lr}};mov r4,r0;{c('r5',IMENU_MODE)}ldrb r0,[r5];cmp r0,#2;bne stock;
+        ldr r0,[r5,#{IMENU_ACTION}];cmp r0,#0;bne stock;movw r0,#0x188c;{get}cmp r0,#1;bne stock;
+        {n(IMENU_ITEM)}cmp r0,#0x40;bne stock;{call('bitrate_get')}cmp r0,#0;beq stock;
+        mov r0,r4;pop.w {{r4,r5,r6,lr}};push.w {{r3-r9,lr}};mov r4,r0;movs r5,#0;movs r6,#0;str r5,[sp];movs r0,#1;
+        {c('r12',STRIP_STEPS | 1)}bx r12;
+    stock:movs r0,#0;{n(IMENU_ENTER)}cmp r4,#0x45;pop.w {{r4,r5,r6,lr}};beq left;{c('r12',0x103DF5E3)}bx r12;
+    left:{c('r12',0x103DF4C9)}bx r12;'''
+    codes['hq_left'] = f'''movs r0,#0x45;{c('r12',f['hq_key'] | 1)}bx r12;'''
+    codes['hq_right'] = f'''movs r0,#0x46;{c('r12',f['hq_key'] | 1)}bx r12;'''
+    # When the strip closes. Not while the size is locked (a recording): then with the next change.
+    codes['hq_sync'] = f'''push {{r3,lr}};{c('r0',dirty)}ldr r0,[r0];cbz r0,go;
+        movs r0,#0x48;movs r1,#0;{n(0x104BACBC)}cbnz r0,go;{call('hq_save')}
+    go:pop.w {{r3,lr}};push {{r3-r5,lr}};movs r4,#0;mov r0,sp;str r4,[sp];{c('r12',IMENU_MOVIE_SYNC + 9)}bx r12;'''
 
 
 def _frame_rows(f, codes, hq=None):
@@ -686,6 +755,22 @@ STRIP_IDS = 0xC1871C2C          # 13 u16 bottom-row image IDs; rows 5..9 per ima
 STRIP_QUALITY_IDS = 0xC1871C46  # (row, quality) -> image ID for rows 5..9
 STRIP_ENABLED = 0xC1871C84      # 13 words, one per bottom item
 STRIP_TITLES = 0xC1871CB8       # 13 title text IDs
+STRIP_REFRESH = 0x104C0A46      # after a change of the strip's images
+STRIP_TITLE = 0x103E0142        # sets its title, as its callback does after a step; not needed while
+STRIP_HIDDEN = 0x104C1970       # this returns 2
+IMENU_MODE = 0xC1829070         # byte: 0 the grid, 1 a list page, 2 while a dial strip is open (0x103DFE4E)
+IMENU_ACTION = 0x3C             # its word: the dial event the strip was opened with, 0 with OK
+IMENU_ENTER = 0x103DD60A        # (mode)
+IMENU_ITEM = 0x1042B700         # () -> code of the current cell's item, 0x40 the movie size
+STRIP_MOVE = 0x104C15D4         # (0x45 or 0x46) queues one item's move of the strip
+STRIP_STEPS = 0x103E0344        # the strip's dial handler past its prologue: r4 event, r5 = r6 = [sp] = 0, r0 clicks
+# (key event table, entries) per mode; both users load its address from a literal. The strip's table is the third.
+IMENU_KEYS = 0x112FF140
+IMENU_KEYS_LITERALS = (0x103DEE14, 0x103DFAF8)
+STRIP_KEYS = (0x112FEFA0, 29)
+STRIP_KEY_RIGHT = (2, 0x103E03F7)
+STRIP_KEY_LEFT = (3, 0x103E03E7)
+HQ_TITLE_ROW = 7                # stock 1080p 30/25/24p, the titles of the HQ rows
 STRIP_TOP = 0xC2019A5C          # 20-byte top-row record per bottom item
 STRIP_OBJ = 0xC201A288
 CELL_IMAGES = 0xC1864E04        # i-menu cell (value, 0, image, 0, 0); values 0..2 are the 4K rates
@@ -739,15 +824,17 @@ def _install_imenu(plan, f, og_ids, og_strings, *, experimental_switch=False, hq
         return address
     if hq and experimental_switch:
         raise ValueError('The experimental i-menu strip has no 1080p HQ items')
-    # Also locked while a 1080p HQ row is the size: go to NO unless one of the two is.
-    size = 128 if hq else 96
-    locked = lambda no: f"beq locked;{n(f['hq_on'])}cmp r0,#0;beq {no};locked:" if hq else f'bne {no};'
+    size = 192 if hq else 96
     if not experimental_switch:
         # The live strip can hang the camera when crossing the OG boundary.
         # Keep both native lists and their exit handlers intact. While Full
         # is active, block item 0x40 before OK or a dial can open a list.
+        # With the 1080p HQ rows OK (and a tap, which is an OK) opens the dial strip, as our photo cells do: the
+        # stock list behind it has no HQ rows, and would leave the choice on. hq_on first ends a choice that is over.
+        opened = f'''{n(f['hq_on'])}{c('r1',IMENU_MODE)}movs r0,#0;str r0,[r1,#{IMENU_ACTION}];
+            movs r0,#2;{n(IMENU_ENTER)}done:''' if hq else ''
         route = put(size, f'''cmp r0,#1;bne photo;cmp r4,#0x40;bne movie;
-            {state}cbz r0,movie;{full}{locked('movie')}
+            {state}cmp r0,#0;beq movie;{full}{'beq done;' + opened if hq else 'bne movie;'}
             movs r0,#0;pop.w {{r1-r9,pc}};
         movie:movs r0,#1;mov r3,sp;mov r2,r9;{c('r12',0x103DF7B3)}bx r12;
         photo:mov r3,sp;mov r2,r9;{c('r0',0x112FE094)}{c('r12',0x103DF731)}bx r12;''')
@@ -757,7 +844,7 @@ def _install_imenu(plan, f, og_ids, og_strings, *, experimental_switch=False, hq
         # Dispatch after the native item lookup. r4 is still the default
         # deny result. Keep the original availability checks for other items.
         dial = put(size, f'''mov r5,r0;cmp r5,#0x40;bne stock;
-            {state}cbz r0,stock;{full}{locked('stock') + 'b done;' if hq else 'beq done;'}
+            {state}cbz r0,stock;{full}beq done;
         stock:mov r0,r5;cmp r0,#0x3e;beq done;bgt upper;
             {c('r12',0x1042E0A1)}bx r12;
         upper:{c('r12',0x1042E0C3)}bx r12;
@@ -765,8 +852,31 @@ def _install_imenu(plan, f, og_ids, og_strings, *, experimental_switch=False, hq
         plan.edit(0x1042E098, jump(0x1042E098, dial),
                   'Open gate: block dial entry to the movie size strip in Full',
                   bytes.fromhex('3e28054676d010dc'))
+        if hq:
+            plan.edit(IMENU_STEP, jump(IMENU_STEP, f['hq_step'], len(STEP_PROLOGUE)),
+                      '1080p HQ: i-menu size steps, second dial at 4K', STEP_PROLOGUE)
+            plan.edit(IMENU_MOVIE_SYNC, jump(IMENU_MOVIE_SYNC, f['hq_sync'], 8),
+                      '1080p HQ: save the choice when the size strip closes', bytes.fromhex('38b5002468460094'))
+            # Left and right in the strip: a copy of its key table with our two handlers, for every strip.
+            modes = bytearray(im.read(IMENU_KEYS, 32))
+            if struct.unpack_from('<2I', modes, 16) != STRIP_KEYS:
+                raise ValueError('Unexpected i-menu strip key table')
+            keys = bytearray(im.read(STRIP_KEYS[0], 8 * STRIP_KEYS[1]))
+            for (code, handler), ours in ((STRIP_KEY_RIGHT, 'hq_right'), (STRIP_KEY_LEFT, 'hq_left')):
+                rows = [i for i in range(STRIP_KEYS[1]) if struct.unpack_from('<I', keys, 8 * i)[0] == code]
+                if len(rows) != 1 or struct.unpack_from('<I', keys, 8 * rows[0] + 4)[0] != handler:
+                    raise ValueError('Unexpected i-menu strip key handler')
+                struct.pack_into('<I', keys, 8 * rows[0] + 4, f[ours] | 1)
+            struct.pack_into('<I', modes, 16, plan.alloc(bytes(keys)))
+            table = plan.alloc(bytes(modes))
+            for literal in IMENU_KEYS_LITERALS:
+                plan.edit(literal, struct.pack('<I', table), '1080p HQ: left and right in the i-menu size strip',
+                          struct.pack('<I', IMENU_KEYS))
+            return dict(items=FRAME_ROWS, og_read_only=True, ok_route=hex(route | 1), dial=hex(dial | 1),
+                        step=hex(f['hq_step'] | 1), sync=hex(f['hq_sync'] | 1), keys=hex(table),
+                        stats_offset=IMENU_STATS)
         # A directly dispatched step must not change an active OG rate.
-        step = put(size, f'''push {{r0-r4,lr}};{state}cbz r0,stock;{full}{locked('stock')}
+        step = put(size, f'''push {{r0-r4,lr}};{state}cbz r0,stock;{full}bne stock;
             pop {{r0-r4,lr}};movs r0,#0;bx lr;
         stock:pop {{r0-r4,lr}};push.w {{r4-r11,lr}};movw r8,#0xc02;mov r4,r1;
             {c('r12',IMENU_STEP+11)}bx r12;''')
@@ -1071,8 +1181,30 @@ def _png(width, height, rows, indexed_source=None):
             + chunk(b'IDAT', zlib.compress(b''.join(b'\0' + bytes(r) for r in rows), 9)) + chunk(b'IEND', b''))
 
 
-def open_gate_icons(im):
-    """The stock 4K 30/25/24p icons with "OG" in place of "2160" (its "0" as O, and a G made from it)."""
+def _letters_og(zero):
+    """O and G, made from the "0" of the stock 2160 (18 rows of 9)."""
+    letter_o, letter_g = ([bytearray(line) for line in zero] for _ in range(2))
+    for y in (4, 5, 6):                           # open the right side below the top arc
+        letter_g[y][5:] = bytes(4)
+    for y in (7, 8):                              # the bar into the bowl
+        letter_g[y][4:] = bytes([255] * 5)
+    return letter_o, letter_g
+
+
+def _letters_hq(zero):
+    """H with the strokes of the stock "0", and Q: that "0" with a tail."""
+    letter_h = [bytearray(max(line[x], line[8 - x]) if x < 3 or x > 5 else 0 for x in range(9))
+                for line in [zero[8]] * 18]
+    for y in (8, 9):
+        letter_h[y][:] = bytes([255] * 9)
+    letter_q = [bytearray(line) for line in zero]
+    for y, x in ((12, 4), (13, 4), (14, 5), (15, 6), (16, 7), (17, 7)):
+        letter_q[y][x:x + 2] = bytes([255] * 2)
+    return letter_h, letter_q
+
+
+def framed_icons(im, letters):
+    """The stock 4K 30/25/24p icons with two large letters in the film frame in place of "2160"."""
     from ..menu.images import IMAGE_TABLE
     out = []
     for icon in FRAME_ICONS:
@@ -1081,12 +1213,7 @@ def open_gate_icons(im):
         width, height, rows = _grey_png(im.read(pointer, size))
         if (width, height, entry[:4]) != (72, 36, bytes.fromhex('00010000')):
             raise ValueError('Unexpected stock frame size icon')
-        letter_o = [bytearray(rows[y][32:41]) for y in range(9, 27)]     # the "0" of 2160, 18 x 9
-        letter_g = [bytearray(line) for line in letter_o]
-        for y in (4, 5, 6):                       # open the right side below the top arc
-            letter_g[y][5:] = bytes(4)
-        for y in (7, 8):                          # the bar into the bowl
-            letter_g[y][4:] = bytes([255] * 5)
+        glyphs = letters([bytes(rows[y][32:41]) for y in range(9, 27)])     # the "0" of 2160, 18 x 9
         # A taller film frame than the stock 44 x 36 strip: 32 wide, thinner sprocket bands
         # (solid, holes, holes, solid) so the opening is 28 rows instead of 24.
         left, right = 6, 38
@@ -1098,7 +1225,7 @@ def open_gate_icons(im):
                     line[x] = 255 if band in (0, 3) or (x - left) % 4 in (1, 2) else 0
             rows[y][0:44] = line
         x = left + (right - left - 22) // 2
-        for glyph in (letter_o, letter_g):
+        for glyph in glyphs:
             for y in range(9, 27):
                 rows[y][x:x + len(glyph[0])] = glyph[y - 9]
             x += len(glyph[0]) + 4
@@ -1106,10 +1233,15 @@ def open_gate_icons(im):
     return out
 
 
-def movie_icons(im):
-    """Use the existing OG film frame in every size, preserving each rate badge."""
+def open_gate_icons(im):
+    """The stock 4K icons with "OG" in place of "2160"."""
+    return framed_icons(im, _letters_og)
+
+
+def movie_icons(im, letters=_letters_og):
+    """The film frame with the two letters in every size, preserving each rate badge."""
     from ..menu.images import IMAGE_TABLE, MASK, PALETTE
-    large = open_gate_icons(im)
+    large = framed_icons(im, letters)
     yield from ((data, MASK) for data in large)
     mark = _grey_png(large[0])[2]
     for ident in MOVIE_ICONS[len(large):]:
@@ -1148,49 +1280,10 @@ def _put_glyph(pixels, glyph, outline):
             pixels[y][:len(line)] = line
 
 
-# The stock 1080 30/25/24p icons, in the order of MOVIE_ICONS.
-HQ_STOCK_ICONS = (0x277, 0x275, 0x273, 0x278, 0x276, 0x274, *range(0xCC7, 0xCD3))
-HQ_LETTERS = {7: ('##..##..####.', '##..##.##..##', '##..##.##..##', '######.##..##', '##..##.##..##', '##..##.##.##.',
-                  '##..##..###.#'),
-              6: ('##..##..####.', '##..##.##..##', '######.##..##', '##..##.##..##', '##..##.##.##.', '##..##..###.#')}
-
-
-def hq_glyph(rows, width, letters):
-    """The left WIDTH columns of a stock 1080 icon, with a small HQ in the upper left of its film frame."""
-    glyph = [bytearray(line[:width]) for line in rows]
-    band = max(y for y in range(8) if any(glyph[y]))        # the frame's last line above the number
-    for y in range(max(band + 1, len(letters))):
-        glyph[y][:len(letters[0]) + 2] = bytes(len(letters[0]) + 2)
-    for y, line in enumerate(letters):
-        glyph[y][:len(line)] = bytes(255 * (pixel == '#') for pixel in line)
-    return glyph
-
-
 def hq_icons(im):
-    """The icons of the 1080p HQ rows, in the order of MOVIE_ICONS: the stock 1080 ones, marked HQ."""
-    from ..menu.images import IMAGE_TABLE, MASK, PALETTE
-    def stock(ident):
-        entry = im.read(IMAGE_TABLE + ident * 20, 20)
-        kind = entry[:4]
-        if kind not in (MASK, PALETTE):
-            raise ValueError('Unknown video icon type')
-        data = im.read(struct.unpack_from('<I', entry, 16)[0], struct.unpack_from('<I', entry, 4)[0])
-        return data, kind, _icon_pixels(data, kind == PALETTE)
-    small = hq_glyph(stock(0xCCF)[2][2], 38, HQ_LETTERS[6])
-    for ident in HQ_STOCK_ICONS:
-        data, kind, (w, h, pixels) = stock(ident)
-        if (w, h) == (72, 36):
-            _put_glyph(pixels, hq_glyph(pixels, 44, HQ_LETTERS[7]), 0)
-        elif (w, h) == (64, 32):
-            _put_glyph(pixels, hq_glyph(pixels, 38, HQ_LETTERS[6]), 0)
-        elif (w, h) == (68, 36):        # outlined: the edge around the plain one
-            glyph = [bytearray(42) for _ in range(h)]
-            for y, line in enumerate(small, 2):
-                glyph[y][2:40] = line
-            _put_glyph(pixels, glyph, 2)
-        else:
-            raise ValueError('Unexpected 1080 icon dimensions')
-        yield _png(w, h, pixels, data if kind == PALETTE else None), kind
+    """The icons of the 1080p HQ rows, in the order of MOVIE_ICONS. A small HQ over the stock "1080" (version 11)
+    could not be told from the stock 1080 icon on the camera, so HQ takes the place of the number, as OG does."""
+    return movie_icons(im, _letters_hq)
 
 
 def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_entry_flags=0x3001):
@@ -1364,7 +1457,7 @@ def prepare(plan, f, resources, allocation_size, *, native_og=False, observe=Tru
                  *(f'og_row{i}' for i in range(len(OG_LABELS))), *(f'fs_wrap{i}' for i in range(FRAME_ROWS))):
         f[name] = plan.alloc(bytes({**SIZES, **(HQ_SIZES if hq else {})}[name]))
     if hq:
-        page['hq'] = dict(flag=plan.alloc(bytes(4)), ids=plan.alloc(bytes(8)),
+        page['hq'] = dict(flag=plan.alloc(bytes(8)), ids=plan.alloc(bytes(8)),
                           strings=[resources.alloc(label) for label in HQ_LABELS])
         for name, size in HQ_SIZES.items():
             if name not in f:
