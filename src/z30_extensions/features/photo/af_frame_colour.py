@@ -44,10 +44,12 @@ EDITS = (
     # AF-C: the same while idle
     (AF_C + IDLE, SUBJECT, 0x0100, WHITE), (AF_C + IDLE, TRACKING, 0x0100, WHITE),
     # AF-C in focus: green (stock: colour 0 / 1). AF-C refocuses every cycle and
-    # the result reads 0 between cycles; as stock does, that state looks like the
-    # in-focus one so the box does not flicker.
-    (AF_C + WORKING, SUBJECT, 0x0100, GREEN), (AF_C + WORKING, SCREEN1, 0x0100, GREEN),
-    (AF_C + WORKING, TRACKING, 0x0100, GREEN),
+    # the result reads 0 between cycles. That state is white here, not green: it is also
+    # what the camera reports before it has focused at all, so green there confirmed focus
+    # that was never measured. afcol_hold (af_frame_colour_ui.py) keeps the green between
+    # two in-focus results, so the box does not flicker.
+    (AF_C + WORKING, SUBJECT, 0x0100, WHITE), (AF_C + WORKING, SCREEN1, 0x0100, WHITE),
+    (AF_C + WORKING, TRACKING, 0x0100, WHITE),
     (AF_C + IN_FOCUS, PLAIN_AUTO, 0x0101, GREEN),
     (AF_C + IN_FOCUS, SUBJECT, 0x0100, GREEN), (AF_C + IN_FOCUS, SCREEN1, 0x0100, GREEN),
     (AF_C + IN_FOCUS, TRACKING, 0x0100, GREEN),
@@ -75,8 +77,8 @@ EDITS = (
     # because only AF-S, AF-C and AF-F rows were edited. 0x1039C930 sends AF-A to rows
     # 15..19 (byte +5 = 1) or 20..24 (byte +5 = 2). Rows 15..19 have the AF-S layout (in
     # focus is already green) and follow the AF-S rule; rows 20..24 have the AF-C layout
-    # (in focus is colour 0) and follow the AF-C rule, working and in focus both green so
-    # the box does not flicker between AF cycles. Not in focus stays the stock red.
+    # (in focus is colour 0) and follow the AF-C rule: white while there is no result,
+    # green in focus. Not in focus stays the stock red.
     (AF_A_S + IDLE, SUBJECT, 0x0100, WHITE), (AF_A_S + IDLE, TRACKING, 0x0100, WHITE),
     (AF_A_S + SPECIAL, SUBJECT, 0x0105, WHITE), (AF_A_S + SPECIAL, SCREEN1, 0x0105, WHITE),
     (AF_A_S + SPECIAL, TRACKING, 0x0105, WHITE),
@@ -85,8 +87,8 @@ EDITS = (
     (AF_A_C + IDLE, SUBJECT, 0x0100, WHITE), (AF_A_C + IDLE, TRACKING, 0x0100, WHITE),
     (AF_A_C + SPECIAL, SUBJECT, 0x0105, WHITE), (AF_A_C + SPECIAL, SCREEN1, 0x0105, WHITE),
     (AF_A_C + SPECIAL, TRACKING, 0x0105, WHITE),
-    (AF_A_C + WORKING, SUBJECT, 0x0100, GREEN), (AF_A_C + WORKING, SCREEN1, 0x0100, GREEN),
-    (AF_A_C + WORKING, TRACKING, 0x0100, GREEN),
+    (AF_A_C + WORKING, SUBJECT, 0x0100, WHITE), (AF_A_C + WORKING, SCREEN1, 0x0100, WHITE),
+    (AF_A_C + WORKING, TRACKING, 0x0100, WHITE),
     (AF_A_C + IN_FOCUS, SUBJECT, 0x0100, GREEN), (AF_A_C + IN_FOCUS, SCREEN1, 0x0100, GREEN),
     (AF_A_C + IN_FOCUS, TRACKING, 0x0100, GREEN),
 )

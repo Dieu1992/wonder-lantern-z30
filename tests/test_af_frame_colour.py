@@ -101,10 +101,10 @@ class TableTest(unittest.TestCase):
             for state in (fc.IDLE, fc.SPECIAL, fc.WORKING):
                 self.assertEqual(at(fc.AF_A_S + state, col), fc.WHITE, (state, col))
             self.assertEqual(at(fc.AF_A_S + fc.IN_FOCUS, col), fc.GREEN)
-            for state in (fc.IDLE, fc.SPECIAL):
+            for state in (fc.IDLE, fc.SPECIAL, fc.WORKING):
                 self.assertEqual(at(fc.AF_A_C + state, col), fc.WHITE, (state, col))
-            for state in (fc.WORKING, fc.IN_FOCUS):
-                self.assertEqual(at(fc.AF_A_C + state, col), fc.GREEN, (state, col))
+            self.assertEqual(at(fc.AF_A_C + fc.IN_FOCUS, col), fc.GREEN)
+            self.assertEqual(at(fc.AF_C + fc.WORKING, col), fc.WHITE)
             for group in (fc.AF_A_S, fc.AF_A_C):
                 self.assertEqual(at(group + 4, col), 0x0204)
         for col in (fc.SUBJECT, fc.SCREEN1, fc.TRACKING):
@@ -133,6 +133,7 @@ class TableTest(unittest.TestCase):
         from z30_extensions.features.photo import af_frame_colour_ui as ui
         control = self.report['features']['af_frame_colour_control']
         choice = int(control['choice'], 16) & ~1
+        state = int(control['functions']['afcol_get'], 16) & ~1
         for setting, table in ((ui.ENABLE, int(control['table'], 16)), (ui.DISABLE, fc.TABLE)):
             for column in (5, 8):
                 u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
@@ -143,6 +144,8 @@ class TableTest(unittest.TestCase):
                         uc.reg_write(reg, 0xDEAD)
                     uc.reg_write(UC_ARM_REG_R0, setting); uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
                 u.hook_add(UC_HOOK_CODE, stub, begin=choice, end=choice + 1)
+                no_state = lambda uc, *_: (uc.reg_write(UC_ARM_REG_R0, 0), uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR)))
+                u.hook_add(UC_HOOK_CODE, no_state, begin=state, end=state + 1)
                 stop = []
                 u.hook_add(UC_HOOK_CODE, lambda uc, a, s, _: (stop.append(1), uc.emu_stop()),
                            begin=ui.LOOKUP_RETURN, end=ui.LOOKUP_RETURN + 1)
