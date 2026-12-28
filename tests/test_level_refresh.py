@@ -15,7 +15,7 @@ except ImportError:  # pragma: no cover
     Uc = None
 
 from z30_extensions import card
-from z30_extensions.features.photo import level
+from z30_extensions.features.photo import histogram_rate, level
 from z30_extensions.platform.z30_120 import BASE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -165,6 +165,100 @@ class LevelRefreshTests(unittest.TestCase):
             self.frame(now, drawn=now - 30)
         self.assertEqual(len(self.arrived), 600)
         self.assertTrue(180 <= len(self.posts) <= 201, len(self.posts))  # every 3rd frame, ~20/s
+
+    def write_edit(self, address):
+        edit, = [e for e in self.patch.edits if e.address <= address < e.address + len(e.replacement)]
+        self.assertEqual(self.stock[edit.address - BASE:edit.address - BASE + len(edit.expected)], bytes(edit.expected))
+        self.u.mem_write(edit.address, bytes(edit.replacement))
+        self.u.ctl_flush_tb()
+
+    def call(self, address, frontiers, **regs):
+        """Run the stock function at address; frontiers = {callee: function(u) -> r0}."""
+        u = self.u
+        hooks = []
+        for callee, act in frontiers.items():
+            def stop(uc, pc, size, act):
+                value = act(uc)
+                if value is not None:
+                    uc.reg_write(a.UC_ARM_REG_R0, value)
+                uc.reg_write(a.UC_ARM_REG_PC, uc.reg_read(a.UC_ARM_REG_LR))
+            hooks.append(u.hook_add(UC_HOOK_CODE, stop, act, callee, callee))
+        keep = {r: 0x41000000 + i for i, r in enumerate((
+            a.UC_ARM_REG_R4, a.UC_ARM_REG_R5, a.UC_ARM_REG_R6, a.UC_ARM_REG_R7, a.UC_ARM_REG_R8,
+            a.UC_ARM_REG_R9, a.UC_ARM_REG_R10, a.UC_ARM_REG_R11))}
+        for r, value in keep.items():
+            u.reg_write(r, value)
+        u.reg_write(a.UC_ARM_REG_SP, STACK)
+        u.reg_write(a.UC_ARM_REG_LR, STOP | 1)
+        u.emu_start(address | 1, STOP, count=20_000)
+        self.assertEqual({r: u.reg_read(r) for r in keep}, keep)
+        self.assertEqual((u.reg_read(a.UC_ARM_REG_SP), u.reg_read(a.UC_ARM_REG_PC)), (STACK, STOP))
+        for hook in hooks:
+            u.hook_del(hook)
+
+    def test_an_angle_change_refreshes_only_when_type_a_is_not_on_screen(self):
+        """The real stock handler of GUI event 8, with every other edit of the card in place."""
+        u, refreshed = self.u, []
+        u.mem_map(0xC2016000, 0x4000)
+        u.mem_map(0xC1832000, 0x1000)                                   # no menu block: Custom DISP keeps the stock page
+        for address in (0x102F8058, level.ANGLE_SITE):
+            self.write_edit(address)
+        for state, page, drawn, now, expected in (
+                (0, 3, 10_000, 10_010, 0), (0, 3, 10_000, 10_399, 0),   # Type A on screen
+                (0, 3, 10_000, 10_400, 1), (0, 3, 0, 10_400, 1),        # not drawn lately: as stock
+                (5, 3, 0, 10_400, 0), (0, 1, 0, 10_400, 0)):            # stock exits
+            with self.subTest(state=state, page=page, drawn=drawn, now=now):
+                refreshed.clear()
+                u.mem_write(0xC2016A68 + 0x196, bytes((page,)))
+                u.mem_write(BLOCK + level.LAST_DRAW, struct.pack('<I', drawn))
+                u.mem_write(level.MS_CLOCK, struct.pack('<I', now))
+                self.call(0x102F804C, {0x10310C4C: lambda uc: state,
+                                       level.ANGLE_REFRESH: lambda uc: refreshed.append(1)})
+                self.assertEqual(len(refreshed), expected)
+        self.block = False                                              # no menu block yet: as stock
+        u.mem_write(0xC2016A68 + 0x196, bytes((3,)))
+        self.call(0x102F804C, {0x10310C4C: lambda uc: 0, level.ANGLE_REFRESH: lambda uc: refreshed.append(1)})
+        self.assertTrue(refreshed)
+
+    def test_the_histogram_is_fetched_at_most_every_400_ms(self):
+        """The real stock fetch function; only the imaging side and the copy are modelled."""
+        u = self.u
+        u.mem_map(0xC2016000, 0x4000)
+        base, bins = 0xC201685C, 0xC201768C
+        for patched in (False, True):
+            if patched:
+                self.write_edit(histogram_rate.FETCH_SITE)
+            u.mem_write(base, bytes(0x100))
+            u.mem_write(bins, bytes(0x400))
+            fetches = []
+            def fetch(uc):
+                fetches.append(uc.reg_read(a.UC_ARM_REG_R0))
+                uc.mem_write(histogram_rate.FETCH_BUFFER, struct.pack('<256I', *([len(fetches) * 100] * 256)))
+                return int(self.answers)
+            def copy(uc):
+                to, source, count = (uc.reg_read(r) for r in (a.UC_ARM_REG_R0, a.UC_ARM_REG_R1, a.UC_ARM_REG_R2))
+                uc.mem_write(to, bytes(uc.mem_read(source, count)))
+            def info(uc):
+                uc.mem_write(uc.reg_read(a.UC_ARM_REG_R0), bytes(0x100))
+            result = []
+            for now, on, self.answers in (
+                    (50_000, 1, 1), (50_010, 1, 1), (50_399, 1, 1), (50_400, 1, 1), (50_500, 1, 1),
+                    (50_510, 0, 1), (50_520, 1, 1), (50_600, 1, 1),       # off and on again: fetched at once
+                    (51_000, 1, 0), (51_010, 1, 0), (51_020, 1, 1)):       # a failed fetch is repeated
+                u.mem_write(level.MS_CLOCK, struct.pack('<I', now))
+                before = len(fetches)
+                self.call(0x1037249E, {0x104B9348: info, 0x1044FF70: lambda uc: on, 0x10199BDC: copy,
+                                       histogram_rate.FETCH: fetch})
+                shown, peak = u.mem_read(base + 0x10, 1)[0], struct.unpack('<I', u.mem_read(base + 0x34, 4))[0]
+                result.append((len(fetches) - before, shown, peak))
+            self.assertEqual(set(fetches), {histogram_rate.FETCH_BUFFER})
+            if patched:
+                self.assertEqual(result, [
+                    (1, 1, 100), (0, 1, 100), (0, 1, 100), (1, 1, 200), (0, 1, 200),
+                    (0, 0, 200), (1, 1, 300), (0, 1, 300), (1, 0, 300), (1, 0, 300), (1, 1, 600)])
+            else:
+                self.assertEqual([r[0] for r in result], [1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1])
+                self.assertEqual([r[1] for r in result], [1, 1, 1, 1, 1, 0, 1, 1, 0, 0, 1])
 
 
 if __name__ == '__main__':

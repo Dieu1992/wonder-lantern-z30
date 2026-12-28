@@ -19,6 +19,7 @@ without the menu having been opened.
 import struct
 
 from ...assembly import assemble, constant as c, invoke as n, jump
+from . import histogram_rate
 
 MS_CLOCK = 0xC18EB098
 # v99b (camera: the stock level still showed with Type A): the stock level painter 0x104F138A
@@ -47,6 +48,14 @@ LAST_TRY = 12                                # state word: the 1 s window of the
 WORKER, WORKER_SLOTS = 0x10283DE5, (0x1069DC50, 0x1069DC98)
 GUI_FLAG, SET_FLAG, PROPERTY_EVENT = 0x1046283C, 0x10462894, 4
 REFRESH_MS, REFRESH_HOLD_MS = 40, 500
+# Camera recording 2026-12-25 (DISP pages with histogram and level): the GUI task was never idle.
+# Every full refresh for event 5 (185-197 ms) was followed by a second one for event 8, "level
+# angle changed" (0x102F804C -> 0x10310C08, 182-187 ms), and touches, which the same task
+# dispatches (0x102F79AC), waited 230-415 ms. Type A has its own refresh above, so while it is on
+# screen (drawn within ANGLE_HOLD_MS) event 8 has nothing to add. With the stock level, or no
+# level, it works as before.
+ANGLE_SITE, ANGLE_EXPECTED = 0x102F8060, bytes.fromhex('bde81040' '18f0d0bd')   # pop.w {r4,lr}; b.w
+ANGLE_REFRESH, ANGLE_HOLD_MS = 0x10310C08, 400
 # v106 (camera: Type A looks slow). Two stock limits, both found statically:
 # - The level's widget group (0x1036F052) repaints only when an angle rounded to a whole degree
 #   (3 halfwords at ANGLES) differs from the previous refresh's copy (ANGLES_BEFORE), so a slow
@@ -131,11 +140,26 @@ def add(plan):
     for slot in WORKER_SLOTS:
         plan.edit(slot, struct.pack('<I', worker | 1), 'Type A level: steady UI refresh',
                   struct.pack('<I', WORKER))
+    if plan.image.read(ANGLE_SITE, len(ANGLE_EXPECTED)) != ANGLE_EXPECTED:
+        raise ValueError('Unexpected stock bytes at the level angle event')
+    angle = plan.alloc(bytes(64))
+    plan.put(angle, assemble(f'''
+        {n(get)} cbz r0, stock;
+        ldr r0, [r0, #{LAST_DRAW}]; {c('r1', MS_CLOCK)} ldr r1, [r1]; subs r1, r1, r0;
+        cmp.w r1, #{ANGLE_HOLD_MS}; bhs stock;
+        pop {{r4, pc}};
+        stock: pop.w {{r4, lr}}; ldr.w pc, ={ANGLE_REFRESH | 1};
+    ''', angle, 64))
+    plan.edit(ANGLE_SITE, jump(ANGLE_SITE, angle, len(ANGLE_EXPECTED)),
+              'Type A level: no second refresh for the same angle', ANGLE_EXPECTED)
+    if getattr(plan, 'card', False):
+        histogram_rate.add(plan)            # keeps a word of its own: not in a flashed image
     plan.features['level_type_a'] = dict(
         tick=hex(tick), lines_site=hex(LINES_SITE), lines_stub=hex(lines), draw='modules/focus_lock/focus_lock.c fl_level (focus-lock image-draw stub)',
         stock_level='image entry 0x10477C9C, 228 x 228 at (246, 126)..(474, 354)',
         accelerometer='[0xC1807DDC + 4] + 0x22, s16 x / y / z LE, 16384 = 1 g (camera LV000104)',
         settings_file='Z30/WL.CFG (tag LVL1)', default='Stock', camera_verified=False,
-        level_get=hex(get), refresh=dict(stub=hex(worker), state_words=(LAST_DRAW, LAST_POST), slots=[hex(a) for a in WORKER_SLOTS],
+        level_get=hex(get), angle_event=dict(site=hex(ANGLE_SITE), stub=hex(angle), hold_ms=ANGLE_HOLD_MS),
+        refresh=dict(stub=hex(worker), state_words=(LAST_DRAW, LAST_POST), slots=[hex(a) for a in WORKER_SLOTS],
                      period_ms=REFRESH_MS, hold_ms=REFRESH_HOLD_MS, draw_poll_ms=DRAW_POLL_MS, measured='10/s steady before v106 (probe)'))
     return tick
